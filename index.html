@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>三宮マップ（本人・他人区別・モーダル統一）</title>
+
+<link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+<link rel="stylesheet" href="https://unpkg.com/leaflet-extra-markers/dist/css/leaflet.extra-markers.min.css">
+<script src="https://unpkg.com/leaflet-extra-markers/dist/js/leaflet.extra-markers.min.js"></script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+
+<style>
+body { margin:0; font-family:Arial,sans-serif; height:100vh; overflow:hidden; }
+#map { width:100%; height:100vh; display:none; }
+#logout-button {
+  position: absolute; top: 10px; right: 10px;
+  background: #f44336; color:white; border:none; border-radius:8px;
+  cursor:pointer; display:none; z-index:1001;
+  padding: 10px 15px; font-size:16px; box-shadow:0 2px 6px rgba(0,0,0,0.3);
+  transition: all 0.2s;
+}
+#logout-button:hover { transform: scale(1.05); }
+@media (max-width:600px){ #logout-button { padding:8px 12px; font-size:14px; } }
+
+#login-box { display:flex; flex-direction:column; align-items:center; justify-content:center; height:100vh; background:#f0f0f0; }
+#login-box input { margin:5px; padding:10px; width:220px; border-radius:6px; border:1px solid #ccc; }
+#login-box button { margin:5px; padding:10px; width:240px; border:none; border-radius:6px; cursor:pointer; font-size:16px; }
+#login { background:#2196f3; color:white; }
+#register { background:#4caf50; color:white; }
+
+#icon-selection {
+  position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+  background:#fff; padding:20px; border:2px solid #333; border-radius:8px; z-index:1000;
+  display:none; text-align:center; min-width:250px;
+}
+#icon-selection button { margin:10px; padding:10px 15px; border:1px solid #ccc; border-radius:6px; cursor:pointer; background:#fafafa; font-size:16px; }
+#icon-selection button:hover { background:#eee; }
+
+#edit-modal {
+  position: fixed;
+  top: 0; left: 0; width: 100%; height: 100%;
+  display: none !important;    /* 最初から絶対非表示 */
+  visibility: hidden;          /* 描画を完全に隠す */
+  opacity: 0;
+  place-items: center;
+  background: rgba(0,0,0,0.5);
+  z-index: 2000;
+}
+#edit-modal-content {
+  background: #fff; padding: 20px; border-radius: 10px;
+  width: 90%; max-width: 350px; box-sizing: border-box;
+}
+#edit-modal textarea {
+  width:100%; height:80px; margin-top:10px; padding:8px;
+  border-radius:6px; border:1px solid #ccc; resize:none; box-sizing:border-box;
+}
+#edit-modal button {
+  margin-top: 10px; width:100%; padding:12px 10px;
+  border:none; border-radius:6px; font-size:16px; cursor:pointer;
+  touch-action: manipulation;
+}
+#save-btn { background:#2196f3; color:white; }
+#delete-btn { background:#f44336; color:white; }
+#cancel-btn { background:#999; color:white; }
+</style>
+</head>
+<body>
+
+<div id="login-box">
+  <h2>三宮マップ ログイン</h2>
+  <input type="email" id="email" placeholder="メールアドレス">
+  <input type="password" id="password" placeholder="パスワード">
+  <button id="login">ログイン</button>
+  <button id="register">新規登録</button>
+</div>
+
+<button id="logout-button">ログアウト</button>
+<div id="map"></div>
+
+<div id="icon-selection">
+  <h3>設置するものを選択</h3>
+  <button id="pin-btn"><i class="fas fa-map-marker-alt"></i> ピン</button>
+  <button id="trash-btn"><i class="fas fa-trash-alt"></i> ゴミ箱</button>
+  <button id="vending-btn"><i class="fas fa-mug-hot"></i> 自販機</button>
+  <button id="slope-btn"><i class="fas fa-mountain"></i> 坂</button><br>
+  <button id="cancel-btn-selection">キャンセル</button>
+</div>
+
+<div id="edit-modal">
+  <div id="edit-modal-content">
+    <h3>メモを編集</h3>
+    <textarea id="edit-memo"></textarea>
+    <button id="save-btn" type="button">保存</button>
+    <button id="delete-btn" type="button">削除</button>
+    <button id="cancel-btn" type="button">キャンセル</button>
+  </div>
+</div>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/12.4.0/firebase-app.js";
+import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/12.4.0/firebase-auth.js";
+import { getFirestore, collection, addDoc, onSnapshot, updateDoc, deleteDoc, doc, serverTimestamp } from "https://www.gstatic.com/firebasejs/12.4.0/firebase-firestore.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyDeWMwurUnpbL5WMtoiEhbOEsPiu-AUBK0",
+  authDomain: "seisaku-c6706.firebaseapp.com",
+  projectId: "seisaku-c6706",
+  storageBucket: "seisaku-c6706.appspot.com",
+  messagingSenderId: "209881329517",
+  appId: "1:209881329517:web:eef52b3ca4ffc540dab464"
+};
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+
+const mapDiv = document.getElementById("map");
+const loginBox = document.getElementById("login-box");
+const logoutButton = document.getElementById("logout-button");
+
+const defaultPos = [34.6951, 135.1978];
+const map = L.map('map').setView(defaultPos, 15);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution:'&copy;OpenStreetMap contributors' }).addTo(map);
+
+if(navigator.geolocation){
+  navigator.geolocation.getCurrentPosition(pos=>{
+    const {latitude,longitude}=pos.coords;
+    L.circleMarker([latitude,longitude],{radius:8,color:"blue",fillColor:"#3f51b5",fillOpacity:0.8})
+      .addTo(map).bindPopup("📍現在地");
+    map.setView([latitude,longitude],16);
+  });
+}
+
+const icons = {
+  pin: L.ExtraMarkers.icon({ icon:'fa-map-marker-alt', markerColor:'blue', shape:'circle', prefix:'fa' }),
+  trash: L.ExtraMarkers.icon({ icon:'fa-trash-alt', markerColor:'green', shape:'square', prefix:'fa' }),
+  vending: L.ExtraMarkers.icon({ icon:'fa-mug-hot', markerColor:'orange', shape:'penta', prefix:'fa' }),
+  slope: L.ExtraMarkers.icon({ icon:'fa-mountain', markerColor:'purple', shape:'star', prefix:'fa' })
+};
+const iconsOther = {
+  pin: L.ExtraMarkers.icon({ icon:'fa-map-marker-alt', markerColor:'lightblue', shape:'circle', prefix:'fa' }),
+  trash: L.ExtraMarkers.icon({ icon:'fa-trash-alt', markerColor:'lightgreen', shape:'square', prefix:'fa' }),
+  vending: L.ExtraMarkers.icon({ icon:'fa-mug-hot', markerColor:'lightorange', shape:'penta', prefix:'fa' }),
+  slope: L.ExtraMarkers.icon({ icon:'fa-mountain', markerColor:'plum', shape:'star', prefix:'fa' })
+};
+
+let tempLatLng=null, editingMarker=null;
+const markersMap = new Map();
+
+// 認証
+document.getElementById("login").onclick = async ()=>{ 
+  try { 
+    await signInWithEmailAndPassword(auth, document.getElementById("email").value, document.getElementById("password").value); 
+    location.reload();
+  } catch(err){ alert("ログイン失敗: "+err.message); }
+};
+document.getElementById("register").onclick = async ()=>{ 
+  try { await createUserWithEmailAndPassword(auth, document.getElementById("email").value, document.getElementById("password").value); alert("新規登録完了"); }
+  catch(err){ alert("登録失敗: "+err.message); }
+};
+logoutButton.onclick = async ()=>{ await signOut(auth); alert("ログアウトしました"); };
+
+// ===== 坂道データ取得 =====
+async function loadSlopes() {
+  const overpassQuery = `
+  [out:json];
+  way["highway"]["incline"](34.68,135.19,34.71,135.21);
+  out body;
+  >;
+  out skel qt;
+  `;
+  const response = await fetch('https://overpass-api.de/api/interpreter', {
+    method: 'POST',
+    body: overpassQuery
+  });
+  const data = await response.json();
+  const nodes = {};
+  data.elements.forEach(el=>{ if(el.type==='node') nodes[el.id]=[el.lat,el.lon]; });
+  data.elements.forEach(el=>{
+    if(el.type==='way'){
+      const coords = el.nodes.map(id=>nodes[id]).filter(Boolean);
+      if(coords.length<2) return;
+      let incline = el.tags.incline||"";
+      let color = "#FFA500";
+      if(incline.includes("%")){
+        const value=parseFloat(incline);
+        if(value>=10) color="red";
+        else if(value>=5) color="orange";
+        else color="yellow";
+      }
+      const polyline = L.polyline(coords,{color,weight:4,opacity:0.8}).addTo(map);
+      polyline.bindPopup(`坂道：${incline}`);
+    }
+  });
+}
+
+// ログイン状態監視
+let unsubscribeMarkers = null;
+
+onAuthStateChanged(auth, user => {
+
+  // 前回の購読解除
+  if(unsubscribeMarkers){ unsubscribeMarkers(); unsubscribeMarkers=null; }
+
+  if(user){
+    loginBox.style.display = "none";
+    mapDiv.style.display = "block";
+    logoutButton.style.display = "block";
+    document.getElementById('edit-modal').style.display = 'none';
+    document.getElementById('icon-selection').style.display = 'none';
+    tempLatLng = null;
+    editingMarker = null;
+    requestAnimationFrame(()=>map.invalidateSize());
+
+    loadSlopes(); // 坂道読み込み
+
+    // マーカー取得
+    unsubscribeMarkers = onSnapshot(collection(db,"markers"), snapshot=>{
+      snapshot.docChanges().forEach(change=>{
+        const data=change.doc.data(), id=change.doc.id;
+        if(change.type==='added' && !markersMap.has(id)){
+          const isMine = data.uid===user.uid;
+          const marker=L.marker([data.lat,data.lng],{icon:isMine?icons[data.type]:iconsOther[data.type]}).addTo(map);
+          marker.bindTooltip(data.memo);
+          if(isMine){
+            marker.off('click');
+            marker.on('click',()=>openEditModal(marker,id,data));
+          }
+          markersMap.set(id,marker);
+        }
+        if(change.type==='removed'){
+          const m = markersMap.get(id);
+          if(m){ map.removeLayer(m); markersMap.delete(id); }
+        }
+      });
+    });
+
+    // マーカー追加
+    map.on('click', e=>{
+      tempLatLng = e.latlng;
+      document.getElementById('icon-selection').style.display='block';
+    });
+    document.getElementById('cancel-btn-selection').onclick = ()=>{
+      tempLatLng=null; document.getElementById('icon-selection').style.display='none';
+    };
+    ["pin","trash","vending","slope"].forEach(id=>{
+      document.getElementById(id+"-btn").onclick = ()=>addMarker(id);
+    });
+
+    // 編集モーダル
+    document.getElementById('save-btn').onclick = async ()=>{
+      if(!editingMarker) return;
+      const newMemo = document.getElementById('edit-memo').value.trim()||"(メモなし)";
+      await updateDoc(doc(db,"markers",editingMarker.id),{memo:newMemo});
+      editingMarker=null;
+      document.getElementById('edit-modal').style.display='none';
+    };
+    document.getElementById('delete-btn').onclick = async ()=>{
+      if(!editingMarker) return;
+      await deleteDoc(doc(db,"markers",editingMarker.id));
+      editingMarker=null;
+      document.getElementById('edit-modal').style.display='none';
+    };
+    document.getElementById('cancel-btn').onclick = ()=>{
+      editingMarker=null;
+      document.getElementById('edit-modal').style.display='none';
+    };
+
+  }else{
+    loginBox.style.display = "flex";
+    mapDiv.style.display = "none";
+    logoutButton.style.display = "none";
+    document.getElementById('edit-modal').style.display='none';
+    document.getElementById('icon-selection').style.display='none';
+    tempLatLng = null;
+    editingMarker = null;
+    markersMap.forEach(m=>map.removeLayer(m));
+    markersMap.clear();
+  }
+});
+
+
+// マーカー追加関数（改良版）
+async function addMarker(type){
+  document.getElementById('icon-selection').style.display='none';
+  if(!tempLatLng) return;
+
+  // ローカルに一時マーカーを表示
+  const marker = L.marker([tempLatLng.lat,tempLatLng.lng], { icon: icons[type] }).addTo(map)
+    .bindTooltip("(メモなし)");
+
+  tempLatLng = null;
+
+  // Firestore へ追加
+  const docRef = await addDoc(collection(db,"markers"),{
+    lat: marker.getLatLng().lat,
+    lng: marker.getLatLng().lng,
+    type,
+    memo:"(メモなし)", 
+    uid: auth.currentUser.uid,
+    timestamp: serverTimestamp()
+  });
+
+  // マーカーIDを保持して、onSnapshot と被っても二重にならないように
+  markersMap.set(docRef.id, marker);
+}
+
+
+// 編集モーダル
+function openEditModal(marker,id,data){
+  if(editingMarker) return;
+  if(data.uid !== auth.currentUser.uid) return;
+  editingMarker={marker,id};
+  document.getElementById('edit-memo').value = marker.getTooltip().getContent();
+  document.getElementById('edit-modal').style.display='grid';
+}
+</script>
+</body>
+</html>
